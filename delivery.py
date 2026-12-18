@@ -1,170 +1,197 @@
-
-"""
-Shivra / yash1661_bot - F&O Intraday + Delivery Money Scanner
-MODE=intraday  -> purana morning scanner (placeholder hook - apna existing logic yahan rakho)
-MODE=delivery  -> shaam ko Delivery Money Scanner (NSE sec_bhavdata_full.csv se)
-
-GitHub Secrets: BOT_TOKEN, CHAT_ID
-Env: MODE (default: delivery jab workflow delivery job se chale)
-"""
-import os, sys, io, csv, math, time, requests
-from datetime import datetime, timedelta, date
-from zoneinfo import ZoneInfo
+import os, sys, io, csv
+from datetime import date, timedelta
+import requests
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 CHAT_ID = os.environ.get("CHAT_ID", "")
-MODE = "delivery".lower().strip()
-IST = ZoneInfo("Asia/Kolkata")
 
-# ---------- Telegram ----------
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    "Accept": "text/csv,*/*",
+    "Referer": "https://www.nseindia.com/",
+}
+
+FNO = set("""RELIANCE TCS HDFCBANK INFY ICICIBANK SBIN BHARTIARTL ITC LT KOTAKBANK
+AXISBANK BAJFINANCE HCLTECH MARUTI SUNPHARMA TITAN ULTRACEMCO WIPRO NTPC
+POWERGRID TATAMOTORS ADANIENT ADANIPORTS COALINDIA ONGC JSWSTEEL TATASTEEL
+HINDALCO GRASIM NESTLEIND TECHM INDUSINDBK BAJAJFINSV DRREDDY CIPLA DIVISLAB
+APOLLOHOSP EICHERMOT HEROMOTOCO BPCL IOC HINDPETRO VEDL PIDILITIND HAVELLS
+SIEMENS DLF GODREJCP DABUR BRITANNIA TATACONSUM ASIANPAINT SBILIFE HDFCLIFE
+ICICIPRULI BAJAJ-AUTO M&M BANKBARODA PNB CANBK IDFCFIRSTB FEDERALBNK
+AUBANK BANDHANBNK RBLBANK YESBANK PERSISTENT COFORGE MPHASIS LTIM LTTS
+POLYCAB DIXON VOLTAS CROMPTON BATAINDIA TRENT ZOMATO PAYTM NYKAA DELHIVERY
+IRCTC HAL BEL BDL MAZDOCK COCHINSHIP RVNL IRFC PFC RECLTD HUDCO NBCC
+ANGELONE CDSL BSE MCX IEX KFINTECH CAMS HDFCAMC NAM-INDIA ABSLAMC
+TATAPOWER ADANIGREEN ADANIENSOL NHPC SJVN TORNTPOWER JSWENERGY
+INDIGO INTERGLOBE CONCOR BLUEDART GMRINFRA GMRAIRPORT
+SRF PIIND DEEPAKNTR AARTIIND ATUL NAVINFLUOR FLUOROCHEM
+CHOLAFIN MUTHOOTFIN MANAPPURAM LICHSGFIN PNBHOUSING CANFINHOME
+AUROPHARMA LUPIN ALKEM TORNTPHARM GLENMARK BIOCON LAURUSLABS
+MAXHEALTH FORTIS ASTERDM MEDANTA KRSNAA
+OBEROIRLTY PRESTIGE PHOENIXLTD LODHA MACROTECH GODREJPROP
+AMBUJACEM ACC SHREECEM DALBHARAT RAMCOCEM JKCEMENT
+BALKRISHNA MRF APOLLOTYRE CEATLTD JKTYRE
+ASHOKLEY BHARATFORG CUMMINSIND ABB BHEL THERMAX
+PAGEIND ABFRL ARVIND RAYMOND
+JUBLFOOD DEVYANI SAPPHIRE WESTLIFE
+UPL COROMANDEL PIIND GNFC CHAMBLFERT GSFC
+NMDC SAIL HINDCOPPER NATIONALUM MOIL GMDC
+OIL PETRONET IGL MGL GUJGASLTD ATGL
+IDEA TATACOMM HFCL TEJASNET
+DIXON AMBER KAYNES SYRMA PGEL
+KALYANKJIL TITAN SENCO PCJEWELLER
+DMART VBL VARUNBEV RADICO UBL MCDOWELL-N
+LODHA SOBHA BRIGADE SUNTECK""".split())
+
 def send(msg):
     if not BOT_TOKEN or not CHAT_ID:
-        print("TELEGRAM CONFIG MISSING"); print(msg); return
-    # Telegram limit 4096 chars - chunk karo
-    for i in range(0, len(msg), 3900):
-        chunk = msg[i:i+3900]
+        print(msg); return
+    for i in range(0, len(msg), 3800):
+        requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
+            data={"chat_id": CHAT_ID, "text": msg[i:i+3800]},
+            timeout=30,
+        )
+
+def fetch_day(d):
+    """NSE sec_bhavdata_full for date d. Returns dict symbol->row or None."""
+    ds = d.strftime("%d%m%Y")
+    urls = [
+        f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{ds}.csv",
+        f"https://archives.nseindia.com/products/content/sec_bhavdata_full_{ds}.csv",
+    ]
+    for url in urls:
         try:
-            r = requests.post(f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage",
-                json={"chat_id": CHAT_ID, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=30)
-            print("TG:", r.status_code, r.text[:200])
-        except Exception as e:
-            print("TG ERROR:", e)
-        time.sleep(0.5)
-
-# ---------- NSE bhavdata ----------
-# NSE ka full bhavcopy CSV - isme DELIV_QTY aur DELIV_PER hota hai
-# URL pattern: https://archives.nseindia.com/content/equities/sec_bhavdata_full_DDMMYYYY.csv
-HEADERS = {"User-Agent": "Mozilla/5.0", "Accept": "text/csv,*/*", "Referer": "https://www.nseindia.com/"}
-SESSION = requests.Session(); SESSION.headers.update(HEADERS)
-
-def fetch_bhav(d: date):
-    url = f"https://archives.nseindia.com/content/equities/sec_bhavdata_full_{d.strftime('%d%m%Y')}.csv"
-    try:
-        r = SESSION.get(url, timeout=40)
-        if r.status_code != 200 or len(r.content) < 1000:
-            return None
-        text = r.content.decode("utf-8", errors="ignore")
-        rows = list(csv.DictReader(io.StringIO(text)))
-        # Sirf EQ series
-        out = {}
-        for row in rows:
-            if (row.get("SERIES") or "").strip() != "EQ":
+            r = requests.get(url, headers=HEADERS, timeout=30)
+            if r.status_code != 200 or len(r.content) < 5000:
                 continue
-            sym = (row.get("SYMBOL") or "").strip()
-            if not sym: continue
-            def f(x):
-                try: return float(str(x).replace(",", "").strip() or 0)
-                except: return 0.0
-            out[sym] = {
-                "close": f(row.get("CLOSE_PRICE")),
-                "open": f(row.get("OPEN_PRICE")),
-                "high": f(row.get("HIGH_PRICE")),
-                "ttl_trd": f(row.get("TTL_TRD_QNTY")),
-                "deliv_qty": f(row.get("DELIV_QTY")),
-                "deliv_per": f(row.get("DELIV_PER")),
-                "turnover_lakh": f(row.get("TURNOVER_LACS")),
-            }
-        return out if out else None
-    except Exception as e:
-        print(f"Bhav {d} error:", e); return None
+            text = r.content.decode("utf-8", errors="ignore")
+            if "SYMBOL" not in text[:500].upper():
+                continue
+            rows = {}
+            reader = csv.DictReader(io.StringIO(text))
+            # normalize headers
+            reader.fieldnames = [h.strip().upper() for h in reader.fieldnames]
+            for row in reader:
+                row = {k.strip().upper(): (v.strip() if isinstance(v, str) else v)
+                       for k, v in row.items() if k}
+                if row.get("SERIES") != "EQ":
+                    continue
+                sym = row.get("SYMBOL", "")
+                if sym:
+                    rows[sym] = row
+            if len(rows) > 500:
+                return rows
+        except Exception as e:
+            print(d, url, e)
+    return None
 
-def last_trading_days(n=30):
-    days, d = [], datetime.now(IST).date()
-    # Aaj ka data shaam ko aata hai, isliye aaj se peeche jao
-    while len(days) < n:
-        if d.weekday() < 5:
-            days.append(d)
+def fnum(row, *keys):
+    for k in keys:
+        try:
+            return float(str(row.get(k, "")).replace(",", ""))
+        except Exception:
+            pass
+    return 0.0
+
+def main():
+    # 1) Latest available bhavcopy: aaj se peeche 7 din tak try karo
+    #    (din me / weekend / holiday par pichla trading day milega)
+    latest_date, latest = None, None
+    d = date.today()
+    for _ in range(8):
+        if d.weekday() < 5:  # Mon-Fri
+            data = fetch_day(d)
+            if data:
+                latest_date, latest = d, data
+                break
         d -= timedelta(days=1)
-    return days
 
-# F&O / Nifty 500 focus - yahan apni list badha sakte ho.
-# Agar FNO_LIST khaali hai to sab EQ stocks me se filter chalega (turnover se).
-FNO_LIST = "NIFTY BANKNIFTY FINNIFTY MIDCPNIFTY RELIANCE TCS INFY HDFCBANK ICICIBANK SBIN ITC TITAN KOTAKBANK AXISBANK LT BHARTIARTL HCLTECH WIPRO TECHM MARUTI M&M TATAMOTORS TATASTEEL JSWSTEEL HINDALCO COALINDIA ONGC NTPC POWERGRID ADANIENT ADANIPORTS BAJFINANCE BAJFINSV HDFCLIFE SBILIFE INDUSINDBK FEDERALBNK IDFCFIRSTB PERSISTENT ANGELONE".split()
-
-def delivery_scan():
-    days = last_trading_days(30)
-    today_data = None; today = None
-    for d in days:
-        today_data = fetch_bhav(d)
-        if today_data:
-            today = d; break
-        time.sleep(0.3)
-    if not today_data:
-        send("❌ <b>Delivery Scanner:</b> Aaj ka NSE bhavcopy nahi mila. 30 min baad manual run karo.")
+    if not latest:
+        send("❌ Delivery Scanner: Pichhle 7 din ka bhi NSE bhavcopy nahi mila.")
         return
 
-    # Pichhle 20 sessions ka average delivery nikaalo (aaj ko chhod kar)
-    hist = []  # list of dicts
-    for d in days:
-        if d == today: continue
-        data = fetch_bhav(d)
-        if data: hist.append(data)
-        if len(hist) >= 20: break
-        time.sleep(0.2)
+    # 2) Usse pehle ke 20 trading days (delivery qty average ke liye)
+    history = []  # list of dicts
+    d = latest_date - timedelta(days=1)
+    tries = 0
+    while len(history) < 20 and tries < 40:
+        if d.weekday() < 5:
+            data = fetch_day(d)
+            if data:
+                history.append(data)
+        d -= timedelta(days=1)
+        tries += 1
 
-    avg_qty, avg_per = {}, {}
-    for data in hist:
-        for sym, v in data.items():
-            avg_qty.setdefault(sym, []).append(v["deliv_qty"])
-            avg_per.setdefault(sym, []).append(v["deliv_per"])
-    for sym in list(avg_qty):
-        avg_qty[sym] = sum(avg_qty[sym]) / max(1, len(avg_qty[sym]))
-        avg_per[sym] = sum(avg_per[sym]) / max(1, len(avg_per[sym]))
+    print(f"Latest: {latest_date}, history days: {len(history)}")
 
-    scored = []
-    for sym, v in today_data.items():
-        if v["ttl_trd"] <= 0 or v["close"] <= 0: continue
-        turnover_cr = v["turnover_lakh"] / 100.0  # Lacs -> Cr
-        if turnover_cr < 50: continue  # chhote / illiquid stocks bahar
-        deliv_val_cr = (v["deliv_qty"] * v["close"]) / 1e7
-        if deliv_val_cr < 10: continue
-        a_qty = avg_qty.get(sym, 0) or 0
-        a_per = avg_per.get(sym, 0) or 0
-        qty_mult = (v["deliv_qty"] / a_qty) if a_qty > 0 else 0
-        # Hamara filter: delivery % > 60, qty 3x se zyada, price green, close high ke paas
-        if v["deliv_per"] < 60: continue
-        if qty_mult < 3: continue
-        if v["close"] <= v["open"]: continue
-        near_high = (v["close"] / v["high"] * 100) if v["high"] else 0
-        if near_high < 97: continue
-        scored.append({
-            "sym": sym, "close": v["close"], "deliv_per": v["deliv_per"],
-            "deliv_qty": v["deliv_qty"], "deliv_val": deliv_val_cr,
-            "qty_mult": qty_mult, "avg_per": a_per, "turnover": turnover_cr,
-            "change_pct": ((v["close"] - v["open"]) / v["open"] * 100) if v["open"] else 0,
+    results = []
+    for sym, row in latest.items():
+        close = fnum(row, "CLOSE_PRICE", "CLOSE")
+        prev  = fnum(row, "PREV_CLOSE")
+        high  = fnum(row, "HIGH_PRICE", "HIGH")
+        del_qty = fnum(row, "DELIV_QTY", "DELIVERY_QTY")
+        del_pct = fnum(row, "DELIV_PER", "DELIVERY_PER")
+        turnover = fnum(row, "TURNOVER_LACS") * 100000  # lacs -> rupees
+        if turnover == 0:
+            turnover = fnum(row, "TTL_TRD_QNTY") * close
+
+        if close <= 0 or del_qty <= 0:
+            continue
+        if del_pct <= 60:                 # Delivery % > 60
+            continue
+        if prev > 0 and close <= prev:    # Green close
+            continue
+        if high > 0 and close < 0.97 * high:  # Close high ke paas
+            continue
+        if turnover < 50 * 1e7:           # Turnover > Rs 50 crore
+            continue
+
+        # 20-day average delivery qty
+        past = []
+        for h in history:
+            if sym in h:
+                q = fnum(h[sym], "DELIV_QTY", "DELIVERY_QTY")
+                if q > 0:
+                    past.append(q)
+        if len(past) < 10:
+            continue
+        avg_qty = sum(past) / len(past)
+        if avg_qty <= 0 or del_qty <= 3 * avg_qty:  # 3x spike
+            continue
+
+        delivery_value_cr = del_qty * close / 1e7
+        change_pct = (close - prev) / prev * 100 if prev else 0
+        results.append({
+            "sym": sym, "close": close, "chg": change_pct,
+            "del_pct": del_pct, "spike": del_qty / avg_qty,
+            "value_cr": delivery_value_cr,
+            "fno": sym in FNO,
         })
 
-    # Sabse pehle Delivery Value ke hisaab se sort - paisa kahan ghusa
-    scored.sort(key=lambda x: x["deliv_val"], reverse=True)
-    top = scored[:12]
+    results.sort(key=lambda x: x["value_cr"], reverse=True)
+    top = results[:20]
 
-    date_str = today.strftime("%d %b %Y")
+    date_str = latest_date.strftime("%d-%m-%Y")
     if not top:
-        send(f"⚠️ <b>Delivery Money Scanner — {date_str}</b>\n\nAaj koi stock hamare strict filter (Delivery % &gt;60, Qty 3x, Green Close, Turnover &gt;₹50 Cr) me nahi aaya.\n\nKal inhe watchlist me rakho jinki delivery % zyada thi lekin price flat thi.")
+        send(f"💰 Delivery Money Scanner {date_str}\n"
+             f"Aaj koi stock condition par khara nahi utra.\n"
+             f"(Del% >60, Qty >3x avg, Green, Turnover >50Cr, Close near High)")
         return
 
-    lines = [f"💰 <b>Delivery Money Scanner — {date_str}</b>",
-             f"Filter: Delivery % &gt;60 | Qty &gt;3x Avg | Green Close | Turnover &gt;₹50 Cr",
-             f"Delivery Value = Delivery Qty × Close",
-             ""]
-    for i, s in enumerate(top, 1):
-        fno = " ⭐F&O" if s["sym"] in FNO_LIST else ""
+    lines = [f"💰 DELIVERY MONEY SCANNER {date_str}",
+             f"Paisa kahan ghusa (Delivery Value ke hisab se)",
+             f"⭐ = F&O stock", ""]
+    for i, r in enumerate(top, 1):
+        star = "⭐" if r["fno"] else ""
         lines.append(
-            f"<b>{i}. {s['sym']}{fno}</b> — ₹{s['close']:,.2f} (+{s['change_pct']:.2f}%)\n"
-            f"   Delivery: <b>₹{s['deliv_val']:.1f} Cr</b> | {s['deliv_per']:.0f}% (Avg {s['avg_per']:.0f}%) | Qty <b>{s['qty_mult']:.1f}x</b> | Turnover ₹{s['turnover']:.0f} Cr"
+            f"{i}. {r['sym']}{star} ₹{r['close']:.0f} ({r['chg']:+.1f}%)\n"
+            f"   Delivery: ₹{r['value_cr']:.0f} Cr | Del% {r['del_pct']:.0f}% | Qty {r['spike']:.1f}x avg"
         )
-    lines += ["", "📌 <b>Kal ka plan:</b> Inme se jo Nifty green me PDH todte hain, wahi follow-up buying wale honge.",
-              "⚠️ Delivery % akela signal nahi hai — price + PDH breakout ke saath confirm karo."]
+    lines.append("")
+    lines.append("Note: Ye sirf delivery data hai, buy signal nahi. Chart par PDH / apni condition check karke hi plan banao.")
     send("\n".join(lines))
 
-def intraday_scan():
-    # Yahan tumhara existing morning scanner ka code aayega.
-    # Agar tumhara purana bot.py alag hai, to sirf delivery_scan() wala hissa copy karke usme jod do.
-    send("ℹ️ Intraday mode: apna existing morning scanner code yahan rakho. Delivery ke liye MODE=delivery se chalao.")
-
 if __name__ == "__main__":
-    print(f"MODE={MODE}")
-    if MODE == "delivery":
-        delivery_scan()
-    else:
-        intraday_scan()
+    main()
+
