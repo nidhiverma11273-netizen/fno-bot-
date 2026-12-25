@@ -1,34 +1,47 @@
 name: FNO + Delivery Scanner
+
 on:
+  schedule:
+    # 03:50 UTC = 09:20 IST, Mon-Fri (sirf morning scan)
+    # Shaam wala delivery ab alag Delivery Money Scanner karta hai,
+    # isliye yahan evening cron nahi rakha, warna do message aayenge
+    - cron: '50 3 * * 1-5'
   workflow_dispatch:
     inputs:
       mode:
-        description: "morning ya delivery"
-        required: false
-        default: "delivery"
-  schedule:
-    # Morning scan: 9:15 AM IST = 03:45 UTC Mon-Fri
-    - cron: '45 3 * * 1-5'
-    # Delivery scan: 4:45 PM IST = 11:15 UTC Mon-Fri (bhavcopy aane ke baad)
-    - cron: '15 11 * * 1-5'
+        description: 'Mode chuno'
+        required: true
+        default: 'morning'
+        type: choice
+        options:
+          - morning
+          - delivery
+
 jobs:
   scan:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install requests pandas --upgrade
+
+      - name: Install libraries
+        run: pip install requests pandas yfinance pytz --upgrade
+
       - name: Run bot
-        run: |
-          # Schedule se aaya hai to time se mode decide karo, manual me input se
-          HOUR=$(date -u +%H)
-          if [ "${{ github.event.inputs.mode }}" != "" ]; then MODE="${{ github.event.inputs.mode }}"; elif [ "$HOUR" = "03" ]; then MODE="morning"; else MODE="delivery"; fi
-          echo "MODE=$MODE" >> $GITHUB_ENV
-          python bot.py
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-          MODE: ${{ env.MODE }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+        run: |
+          # Schedule se aaya hai to morning, manual me input se
+          if [ "$INPUT_MODE" != "" ]; then
+            export MODE="$INPUT_MODE"
+          else
+            export MODE="morning"
+          fi
+          echo "MODE=$MODE"
+          python bot.py
 
